@@ -87,6 +87,16 @@
     return trimmed;
   }
 
+  function parseCustomImageTag(raw) {
+    const match = String(raw || '').trim().match(/^<zdj[eę]cie\s*=\s*(?:"([^"]+)"|'([^']+)'|([^>\s]+))(?:\s+(?:opis|alt)\s*=\s*(?:"([^"]*)"|'([^']*)'))?\s*\/?>$/i);
+    if (!match) return null;
+    const rawUrl = (match[1] || match[2] || match[3] || '').trim();
+    const safe = safeUrl(rawUrl);
+    if (!safe) return null;
+    const caption = (match[4] !== undefined ? match[4] : (match[5] || '')).trim();
+    return { url: safe, caption };
+  }
+
   function encodePath(path) {
     return path.split('/').map(encodeURIComponent).join('/');
   }
@@ -197,9 +207,6 @@
       .split('/')
       .map((part) => part.trim())
       .filter(Boolean);
-    const folderSlugs = folderSegments
-      .map((part) => slugifySegment(part))
-      .filter(Boolean);
 
     const safeSegments = [];
     const safeSlugs = [];
@@ -253,6 +260,7 @@
       if (/^#{1,4}\s+/.test(line)) continue;
       if (/^(\s*[-*_]\s*){3,}$/.test(line)) continue;
       if (/^!\[[^\]]*\]\([^)]+\)$/.test(line)) continue;
+      if (parseCustomImageTag(line)) continue;
       kept.push(
         line
           .replace(/^>\s?/, '')
@@ -263,6 +271,7 @@
 
     const plain = kept
       .join(' ')
+      .replace(/<zdj[eę]cie\s*=\s*(?:"[^"]*"|'[^']*'|[^>\s]+)(?:\s+(?:opis|alt)\s*=\s*(?:"[^"]*"|'[^']*'))?\s*\/?>/gi, '')
       .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
       .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
       .replace(/`([^`]+)`/g, '$1')
@@ -273,26 +282,18 @@
     if (plain.length <= 190) return plain;
     const cut = plain.slice(0, 190);
     const spaceIndex = cut.lastIndexOf(' ');
-    return `${(spaceIndex > 120 ? cut.slice(0, spaceIndex) : cut).trim()}…`;
-  }
-
-  function formatEmphasis(escaped) {
-    let out = escaped.replace(/\*\*\*([^*\n]+?)\*\*\*/g, '<strong><em>$1</em></strong>');
-    out = out.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
-    out = out.replace(/(^|[^*])\*([^*\s](?:[^*\n]*?[^*\s])?)\*(?!\*)/g, '$1<em>$2</em>');
-    return out;
-  }
-
-  function parseInline(raw) {
-    const tokens = [];
-    const stash = (html) => {
-      const id = tokens.length;
-      tokens.push(html);
-      return `\u0000B${id}\u0000`;
+    return `${(spaceIndex > 120 ? cut.slice(0, spaceIndex) : cut).trim()}…`; }  function formatEmphasis(escaped) { let out = escaped.replace(/\*\*\*([^*\n]+?)\*\*\*/g, '<strong><em>$1</em></strong>'); out = out.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>'); out = out.replace(/(^\vert{}[^*])\*([^*\s](?:[^*\n]*?[^*\s])?)\*(?!\*)/g, '$1<em>$2</em>'); return out; }  function parseInline(raw) { const tokens = []; const stash = (html) => { const id = tokens.length; tokens.push(html); return `\u0000B${id}\u0000`;
     };
 
     let text = raw.replace(/`([^`\n]+)`/g, (_, code) => {
       return stash(`<code>${escapeHtml(code)}</code>`);
+    });
+
+    text = text.replace(/<zdj[eę]cie\s*=\s*(?:"([^"]+)"|'([^']+)'|([^>\s]+))(?:\s+(?:opis|alt)\s*=\s*(?:"([^"]*)"|'([^']*)'))?\s*\/?>/gi, (full, u1, u2, u3, c1, c2) => {
+      const safe = safeUrl(u1 || u2 || u3 || '');
+      if (!safe) return full;
+      const alt = (c1 !== undefined ? c1 : (c2 || '')).trim();
+      return stash(`<img src="${escapeHtml(safe)}" alt="${escapeHtml(alt)}" loading="lazy" referrerpolicy="no-referrer">`);
     });
 
     text = text.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (full, alt, url) => {
@@ -332,6 +333,7 @@
     if (/^(\s*[-*_]\s*){3,}$/.test(trimmed)) return true;
     if (/^#{1,4}\s+/.test(trimmed)) return true;
     if (/^!\[[^\]]*\]\([^)]+\)$/.test(trimmed)) return true;
+    if (parseCustomImageTag(trimmed)) return true;
     if (/^>/.test(trimmed)) return true;
     if (/^[-*]\s+/.test(trimmed)) return true;
     if (/^\d+\.\s+/.test(trimmed)) return true;
@@ -361,7 +363,32 @@
           i += 1;
         }
         if (i < lines.length) i += 1;
-        out.push(`<pre><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`); continue; }  if (/^(\s*[-*_]\s*){3,}$/.test(trimmed)) { out.push('<hr>'); i += 1; continue; }  const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/); if (headingMatch) { const level = Math.max(2, headingMatch[1].length); out.push(`<h${level}>${parseInline(headingMatch[2].trim())}</h${level}>`);
+        out.push(`<pre><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+        continue;
+      }
+
+      if (/^(\s*[-*_]\s*){3,}$/.test(trimmed)) {
+        out.push('<hr>');
+        i += 1;
+        continue;
+      }
+
+      const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+      if (headingMatch) {
+        const level = Math.max(2, headingMatch[1].length);
+        out.push(`<h${level}>${parseInline(headingMatch[2].trim())}</h${level}>`);
+        i += 1;
+        continue;
+      }
+
+      const customImage = parseCustomImageTag(trimmed);
+      if (customImage) {
+        const imgHtml = `<img src="${escapeHtml(customImage.url)}" alt="${escapeHtml(customImage.caption)}" loading="lazy" referrerpolicy="no-referrer">`;
+        if (customImage.caption) {
+          out.push(`<figure>${imgHtml}<figcaption>${escapeHtml(customImage.caption)}</figcaption></figure>`);
+        } else {
+          out.push(imgHtml);
+        }
         i += 1;
         continue;
       }
@@ -399,7 +426,9 @@
         }
         if (current.length > 0) quoteParagraphs.push(current);
         const inner = quoteParagraphs
-          .map((para) => `<p>${para.map(parseInline).join('<br>')}</p>`) .join(''); out.push(`<blockquote>${inner}</blockquote>`);
+          .map((para) => `<p>${para.map(parseInline).join('<br>')}</p>`)
+          .join('');
+        out.push(`<blockquote>${inner}</blockquote>`);
         continue;
       }
 
@@ -409,7 +438,17 @@
           items.push(lines[i].trim().replace(/^[-*]\s+/, ''));
           i += 1;
         }
-        out.push(`<ul>${items.map((item) => `<li>${parseInline(item)}</li>`).join('')}</ul>`); continue; }  if (/^\d+\.\s+/.test(trimmed)) { const items = []; while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) { items.push(lines[i].trim().replace(/^\d+\.\s+/, '')); i += 1; } out.push(`<ol>${items.map((item) => `<li>${parseInline(item)}</li>`).join('')}</ol>`);
+        out.push(`<ul>${items.map((item) => `<li>${parseInline(item)}</li>`).join('')}</ul>`);
+        continue;
+      }
+
+      if (/^\d+\.\s+/.test(trimmed)) {
+        const items = [];
+        while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+          items.push(lines[i].trim().replace(/^\d+\.\s+/, ''));
+          i += 1;
+        }
+        out.push(`<ol>${items.map((item) => `<li>${parseInline(item)}</li>`).join('')}</ol>`);
         continue;
       }
 
@@ -422,7 +461,84 @@
         paraLines.push(trimmed);
         i += 1;
       }
-      out.push(`<p>${paraLines.map(parseInline).join('<br>')}</p>`); }  return out.join('\n'); }  function buildTree(posts) { const root = { name: '', slug: '', path: '', count: 0, children: new Map() }; const foldersByPath = new Map();  posts.forEach((post) => { root.count += 1; let node = root; let runningPath = '';  for (let i = 0; i < post.folderSlugs.length; i += 1) { const slug = post.folderSlugs[i]; const name = post.folderSegments[i]; runningPath = runningPath ? `${runningPath}/${slug}` : slug;  if (!node.children.has(slug)) { const child = { name, slug, path: runningPath, count: 0, children: new Map() }; node.children.set(slug, child); foldersByPath.set(runningPath, child); }  node = node.children.get(slug); node.count += 1; } });  return { root, foldersByPath }; }  function ensureAncestorsExpanded(folderPath) { if (!folderPath) return; const parts = folderPath.split('/'); let running = ''; for (let i = 0; i < parts.length - 1; i += 1) { running = running ? `${running}/${parts[i]}` : parts[i]; state.expandedFolders.add(running); } }  function getBreadcrumbTrail(folderPath) { if (!folderPath) return []; const parts = folderPath.split('/'); const trail = []; let running = ''; for (let i = 0; i < parts.length; i += 1) { running = running ? `${running}/${parts[i]}` : parts[i]; const node = state.foldersByPath.get(running); trail.push({ name: node ? node.name : parts[i], path: running }); } return trail; }  function renderBreadcrumb(container, folderPath, includeLastAsLink) { if (!folderPath) { container.innerHTML = ''; return; }  const trail = getBreadcrumbTrail(folderPath); const items = ['<a href="#/">Główny feed</a>']; trail.forEach((step, idx) => { const isLast = idx === trail.length - 1; if (isLast && !includeLastAsLink) { items.push(`<span>${escapeHtml(step.name)}</span>`);
+      out.push(`<p>${paraLines.map(parseInline).join('<br>')}</p>`);
+    }
+
+    return out.join('\n');
+  }
+
+  function buildTree(posts) {
+    const root = { name: '', slug: '', path: '', count: 0, children: new Map() };
+    const foldersByPath = new Map();
+
+    posts.forEach((post) => {
+      root.count += 1;
+      let node = root;
+      let runningPath = '';
+
+      for (let i = 0; i < post.folderSlugs.length; i += 1) {
+        const slug = post.folderSlugs[i];
+        const name = post.folderSegments[i];
+        runningPath = runningPath ? `${runningPath}/${slug}` : slug;
+
+        if (!node.children.has(slug)) {
+          const child = {
+            name,
+            slug,
+            path: runningPath,
+            count: 0,
+            children: new Map()
+          };
+          node.children.set(slug, child);
+          foldersByPath.set(runningPath, child);
+        }
+
+        node = node.children.get(slug);
+        node.count += 1;
+      }
+    });
+
+    return { root, foldersByPath };
+  }
+
+  function ensureAncestorsExpanded(folderPath) {
+    if (!folderPath) return;
+    const parts = folderPath.split('/');
+    let running = '';
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      running = running ? `${running}/${parts[i]}` : parts[i];
+      state.expandedFolders.add(running);
+    }
+  }
+
+  function getBreadcrumbTrail(folderPath) {
+    if (!folderPath) return [];
+    const parts = folderPath.split('/');
+    const trail = [];
+    let running = '';
+    for (let i = 0; i < parts.length; i += 1) {
+      running = running ? `${running}/${parts[i]}` : parts[i];
+      const node = state.foldersByPath.get(running);
+      trail.push({
+        name: node ? node.name : parts[i],
+        path: running
+      });
+    }
+    return trail;
+  }
+
+  function renderBreadcrumb(container, folderPath, includeLastAsLink) {
+    if (!folderPath) {
+      container.innerHTML = '';
+      return;
+    }
+
+    const trail = getBreadcrumbTrail(folderPath);
+    const items = ['<a href="#/">Główny feed</a>'];
+    trail.forEach((step, idx) => {
+      const isLast = idx === trail.length - 1;
+      if (isLast && !includeLastAsLink) {
+        items.push(`<span>${escapeHtml(step.name)}</span>`);
       } else {
         items.push(`<a href="#/folder/${encodePath(step.path)}">${escapeHtml(step.name)}</a>`);
       }
@@ -482,7 +598,7 @@
 
     const postCount = state.posts.length;
     const folderCount = state.foldersByPath.size;
-    el.sidebarStats.textContent = `${postCount}${polishPlural(postCount, 'wpis', 'wpisy', 'wpisów')} · ${folderCount}${polishPlural(folderCount, 'folder', 'foldery', 'folderów')}`;
+    el.sidebarStats.textContent = `${postCount} ${polishPlural(postCount, 'wpis', 'wpisy', 'wpisów')} · ${folderCount} ${polishPlural(folderCount, 'folder', 'foldery', 'folderów')}`;
   }
 
   function parseHash() {
@@ -542,14 +658,31 @@
     const queryNorm = stripAccents(state.searchQuery.trim());
     const matches = state.posts.filter((post) => {
       if (hasFolder) {
-        const inside = post.folderPath === folderPath || post.folderPath.startsWith(`${folderPath}/`); if (!inside) return false; } if (queryNorm && !post.searchText.includes(queryNorm)) { return false; } return true; });  if (forceSearchTitle) { el.feedBreadcrumb.innerHTML = '<a href="#/">Główny feed</a>'; el.feedTitle.textContent = 'Wyniki wyszukiwania'; document.title = 'Szukaj — BIEG'; } else if (hasFolder) { renderBreadcrumb(el.feedBreadcrumb, folderPath, false); el.feedTitle.textContent = folderNode.name; const trailText = getBreadcrumbTrail(folderPath).map((s) => s.name).join(' / '); document.title = `${trailText} — BIEG`;
+        const inside = post.folderPath === folderPath || post.folderPath.startsWith(`${folderPath}/`);
+        if (!inside) return false;
+      }
+      if (queryNorm && !post.searchText.includes(queryNorm)) {
+        return false;
+      }
+      return true;
+    });
+
+    if (forceSearchTitle) {
+      el.feedBreadcrumb.innerHTML = '<a href="#/">Główny feed</a>';
+      el.feedTitle.textContent = 'Wyniki wyszukiwania';
+      document.title = 'Szukaj — BIEG';
+    } else if (hasFolder) {
+      renderBreadcrumb(el.feedBreadcrumb, folderPath, false);
+      el.feedTitle.textContent = folderNode.name;
+      const trailText = getBreadcrumbTrail(folderPath).map((s) => s.name).join(' / ');
+      document.title = `${trailText} — BIEG`;
     } else {
       el.feedBreadcrumb.innerHTML = '';
       el.feedTitle.textContent = 'Główny feed';
       document.title = 'BIEG — Bardzo Istotne Elaboraty Gabriela';
     }
 
-    const countLabel = `${matches.length}${polishPlural(matches.length, 'wpis', 'wpisy', 'wpisów')}`;
+    const countLabel = `${matches.length} ${polishPlural(matches.length, 'wpis', 'wpisy', 'wpisów')}`;
     el.feedSubtitle.textContent = state.searchQuery.trim()
       ? `${countLabel} · filtr: „${state.searchQuery.trim()}”`
       : countLabel;
@@ -621,7 +754,31 @@
     el.postTitle.textContent = post.title;
     el.postContent.innerHTML = renderMarkdown(post.body);
     el.postBack.href = state.lastFeedHash || '#/';
-    document.title = `${post.title} — BIEG`; }  function renderRoute(scrollToTop) { if (!state.loaded) { showStatus('Ładowanie wpisów…', false); return; } if (state.error) { renderSidebar('', false); showStatus(state.error, false); return; }  const route = parseHash(); const hasSearch = Boolean(state.searchQuery.trim());  if (route.type === 'post') { if (hasSearch) { renderFeed('', true); } else { renderPost(route.param); } } else if (route.type === 'folder') { state.lastFeedHash = `#/folder/${encodePath(route.param)}`;
+    document.title = `${post.title} — BIEG`;
+  }
+
+  function renderRoute(scrollToTop) {
+    if (!state.loaded) {
+      showStatus('Ładowanie wpisów…', false);
+      return;
+    }
+    if (state.error) {
+      renderSidebar('', false);
+      showStatus(state.error, false);
+      return;
+    }
+
+    const route = parseHash();
+    const hasSearch = Boolean(state.searchQuery.trim());
+
+    if (route.type === 'post') {
+      if (hasSearch) {
+        renderFeed('', true);
+      } else {
+        renderPost(route.param);
+      }
+    } else if (route.type === 'folder') {
+      state.lastFeedHash = `#/folder/${encodePath(route.param)}`;
       ensureAncestorsExpanded(route.param);
       renderFeed(route.param, false);
     } else {
@@ -638,7 +795,18 @@
     try {
       const response = await fetch(INDEX_URL, { cache: 'no-cache' });
       if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`); } const list = await response.json(); if (!Array.isArray(list)) { throw new Error('Nieprawidłowy format index.json'); }  const paths = list.map(resolveEntryPath).filter(Boolean); const settled = await Promise.allSettled( paths.map(async (filePath) => { const res = await fetch(encodePath(filePath), { cache: 'no-cache' }); if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const list = await response.json();
+      if (!Array.isArray(list)) {
+        throw new Error('Nieprawidłowy format index.json');
+      }
+
+      const paths = list.map(resolveEntryPath).filter(Boolean);
+      const settled = await Promise.allSettled(
+        paths.map(async (filePath) => {
+          const res = await fetch(encodePath(filePath), { cache: 'no-cache' });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const text = await res.text();
           return parseMeta(text, filePath);
         })
